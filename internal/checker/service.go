@@ -23,7 +23,12 @@ type RateLimiter interface {
 	Allow(ctx context.Context, key string) (bool, time.Duration, error)
 }
 
+type IncidentService interface {
+	HandleCheckResult(ctx context.Context, target monitor.Target, result Result) error
+}
+
 type CheckerService struct {
+	incidentService IncidentService
 	targetsProvider TargetProvider
 	checkerRepo     CheckerRepository
 	rateLimiter     RateLimiter
@@ -31,8 +36,9 @@ type CheckerService struct {
 	logger          *zap.Logger
 }
 
-func NewCheckerService(targetsProvider TargetProvider, checkerRepo CheckerRepository, rateLimiter RateLimiter, httpClient *http.Client, logger *zap.Logger) *CheckerService {
+func NewCheckerService(incidentService IncidentService, targetsProvider TargetProvider, checkerRepo CheckerRepository, rateLimiter RateLimiter, httpClient *http.Client, logger *zap.Logger) *CheckerService {
 	return &CheckerService{
+		incidentService: incidentService,
 		targetsProvider: targetsProvider,
 		checkerRepo:     checkerRepo,
 		rateLimiter:     rateLimiter,
@@ -63,6 +69,10 @@ func (s *CheckerService) CheckManually(ctx context.Context, id int) (*Result, *t
 	savedResult, err := s.checkerRepo.Save(ctx, result)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	if err := s.incidentService.HandleCheckResult(ctx, *target, *savedResult); err != nil {
+		s.logger.Error("failed to handle check result", zap.Int("target_id", target.ID), zap.Error(err))
 	}
 
 	return savedResult, nil, nil

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +31,19 @@ type MockrateLimiter struct {
 
 type MockRoundTripper struct {
 	RoundTripFunc func(req *http.Request) (*http.Response, error)
+}
+
+type MockIncidentService struct {
+	HandleCheckResultCallCount int
+	HandleCheckResultFunc      func(ctx context.Context, target monitor.Target, result checker.Result) error
+}
+
+func (m *MockIncidentService) HandleCheckResult(ctx context.Context, target monitor.Target, result checker.Result) error {
+	m.HandleCheckResultCallCount++
+	if m.HandleCheckResultFunc != nil {
+		return m.HandleCheckResultFunc(ctx, target, result)
+	}
+	return nil
 }
 
 func (t *MockTargetProvider) GetByID(ctx context.Context, id int) (*monitor.Target, error) {
@@ -62,205 +77,207 @@ func (m *MockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestCheckerService_CheckManually(t *testing.T) {
-	type testCase struct {
-		name                          string
-		inputId                       int
-		mockTargetProviderBehavior    func(t *MockTargetProvider)
-		mockRateLimiterBehavior       func(r *MockrateLimiter)
-		mockCheckerRepositoryBehavior func(c *MockCheckerRepository)
-		mockHTTPBehavior              func(m *MockRoundTripper)
-		wantResult                    checker.Result
-		wantErr                       error
-	}
+	errDB := errors.New("simulated db failure")
+	errRedis := errors.New("simulated redis timeout")
+	errResponse := errors.New("dial tcp: i/o timeout")
+	errIncident := errors.New("incident processing failed")
 
-	var errMockDB = errors.New("simulated db failure")
-	var errMockRedis = errors.New("simulated redis timeout")
-	var errResponseTimeout = errors.New("dial tcp: i/o timeout")
-
-	tests := []testCase{
+	tests := []struct {
+		name              string
+		targetErr         error
+		limiterErr        error
+		limited           bool
+		retryAfter        time.Duration
+		saveErr           error
+		responseStatus    int
+		requestErr        error
+		incidentErr       error
+		wantStatus        string
+		wantErr           error
+		wantHTTPCalls     int
+		wantSaveCalls     int
+		wantIncidentCalls int
+	}{
 		{
-			name:    "Позитивный: Успешная ручная проверка",
-			inputId: 1,
-			mockTargetProviderBehavior: func(t *MockTargetProvider) {
-				t.GetByIDFunc = func(ctx context.Context, id int) (*monitor.Target, error) {
-					return &monitor.Target{ID: 1}, nil
-				}
-			},
-			mockRateLimiterBehavior: func(r *MockrateLimiter) {
-				r.AllowFunc = func(ctx context.Context, key string) (bool, time.Duration, error) {
-					return true, 0, nil
-				}
-			},
-			mockCheckerRepositoryBehavior: func(c *MockCheckerRepository) {
-				c.SaveFunc = func(ctx context.Context, result checker.Result) (*checker.Result, error) {
-					return &checker.Result{ID: 1, TargetID: 1, Status: checker.StatusUp}, nil
-				}
-			},
-			mockHTTPBehavior: func(m *MockRoundTripper) {
-				m.RoundTripFunc = func(req *http.Request) (*http.Response, error) {
-					return &http.Response{
-						StatusCode: http.StatusOK,
-					}, nil
-				}
-			},
-			wantResult: checker.Result{
-				ID:       1,
-				TargetID: 1,
-				Status:   checker.StatusUp,
-			},
-			wantErr: nil,
+			name:          "Позитивный: успешная проверка передаётся обработчику инцидентов",
+			wantStatus:    checker.StatusUp,
+			wantHTTPCalls: 1, wantSaveCalls: 1, wantIncidentCalls: 1,
 		},
 		{
-			name:    "Негативный: Не найден target",
-			inputId: 22,
-			mockTargetProviderBehavior: func(t *MockTargetProvider) {
-				t.GetByIDFunc = func(ctx context.Context, id int) (*monitor.Target, error) {
-					return nil, monitor.ErrTargetNotFound
-				}
-			},
-			wantErr: monitor.ErrTargetNotFound,
+			name:      "Негативный: target не найден",
+			targetErr: monitor.ErrTargetNotFound,
+			wantErr:   monitor.ErrTargetNotFound,
 		},
 		{
-			name:    "Негативный: Слишком частые запросы",
-			inputId: 1,
-			mockTargetProviderBehavior: func(t *MockTargetProvider) {
-				t.GetByIDFunc = func(ctx context.Context, id int) (*monitor.Target, error) {
-					return &monitor.Target{ID: 1}, nil
-				}
-			},
-			mockRateLimiterBehavior: func(r *MockrateLimiter) {
-				r.AllowFunc = func(ctx context.Context, key string) (bool, time.Duration, error) {
-					return false, 5 * time.Minute, nil
-				}
-			},
+			name:    "Негативный: слишком частые запросы",
+			limited: true, retryAfter: 5 * time.Minute,
 			wantErr: checker.ErrTooManyRequests,
 		},
 		{
-			name:    "Негативный: Ошибка инфраструктуры rate limiter",
-			inputId: 1,
-			mockTargetProviderBehavior: func(t *MockTargetProvider) {
-				t.GetByIDFunc = func(ctx context.Context, id int) (*monitor.Target, error) {
-					return &monitor.Target{ID: 1}, nil
-				}
-			},
-			mockRateLimiterBehavior: func(r *MockrateLimiter) {
-				r.AllowFunc = func(ctx context.Context, key string) (bool, time.Duration, error) {
-					return false, 0, errMockRedis
-				}
-			},
-			wantErr: errMockRedis,
+			name:       "Негативный: ошибка инфраструктуры rate limiter",
+			limiterErr: errRedis,
+			wantErr:    errRedis,
 		},
 		{
-			name:    "Негативный: Ошибка сохранения результата в БД",
-			inputId: 1,
-			mockTargetProviderBehavior: func(t *MockTargetProvider) {
-				t.GetByIDFunc = func(ctx context.Context, id int) (*monitor.Target, error) {
-					return &monitor.Target{ID: 1}, nil
-				}
-			},
-			mockRateLimiterBehavior: func(r *MockrateLimiter) {
-				r.AllowFunc = func(ctx context.Context, key string) (bool, time.Duration, error) {
-					return true, 0, nil
-				}
-			},
-			mockHTTPBehavior: func(m *MockRoundTripper) {
-				m.RoundTripFunc = func(req *http.Request) (*http.Response, error) {
-					return &http.Response{StatusCode: http.StatusOK}, nil
-				}
-			},
-			mockCheckerRepositoryBehavior: func(c *MockCheckerRepository) {
-				c.SaveFunc = func(ctx context.Context, result checker.Result) (*checker.Result, error) {
-					return nil, errMockDB
-				}
-			},
-			wantErr: errMockDB,
+			name:       "Негативный: ошибка сохранения не меняет инцидент",
+			saveErr:    errDB,
+			wantStatus: checker.StatusUp, wantErr: errDB,
+			wantHTTPCalls: 1, wantSaveCalls: 1,
 		},
 		{
-			name:    "Позитивный: Успешное сохранение упавшего target",
-			inputId: 1,
-			mockTargetProviderBehavior: func(t *MockTargetProvider) {
-				t.GetByIDFunc = func(ctx context.Context, id int) (*monitor.Target, error) {
-					return &monitor.Target{ID: 1}, nil
-				}
-			},
-			mockRateLimiterBehavior: func(r *MockrateLimiter) {
-				r.AllowFunc = func(ctx context.Context, key string) (bool, time.Duration, error) {
-					return true, 0, nil
-				}
-			},
-			mockHTTPBehavior: func(m *MockRoundTripper) {
-				m.RoundTripFunc = func(req *http.Request) (*http.Response, error) {
-					return nil, errResponseTimeout
-				}
-			},
-			mockCheckerRepositoryBehavior: func(c *MockCheckerRepository) {
-				c.SaveFunc = func(ctx context.Context, result checker.Result) (*checker.Result, error) {
-					return &result, nil
-				}
-			},
-			wantResult: checker.Result{
-				ID:       0,
-				TargetID: 1,
-				Status:   checker.StatusDown,
-			},
-			wantErr: nil,
+			name:           "Негативный: несохранённый DOWN не передаётся обработчику инцидентов",
+			responseStatus: http.StatusInternalServerError,
+			saveErr:        errDB,
+			wantStatus:     checker.StatusDown, wantErr: errDB,
+			wantHTTPCalls: 1, wantSaveCalls: 1,
+		},
+		{
+			name:           "Позитивный: неожиданный HTTP-статус передаётся обработчику инцидентов",
+			responseStatus: http.StatusInternalServerError,
+			wantStatus:     checker.StatusDown,
+			wantHTTPCalls:  1, wantSaveCalls: 1, wantIncidentCalls: 1,
+		},
+		{
+			name:          "Позитивный: сетевая ошибка передаётся обработчику инцидентов",
+			requestErr:    errResponse,
+			wantStatus:    checker.StatusDown,
+			wantHTTPCalls: 1, wantSaveCalls: 1, wantIncidentCalls: 1,
+		},
+		{
+			name:          "Негативный: ошибка обработки UP логируется, результат возвращается",
+			incidentErr:   errIncident,
+			wantStatus:    checker.StatusUp,
+			wantHTTPCalls: 1, wantSaveCalls: 1, wantIncidentCalls: 1,
+		},
+		{
+			name:           "Негативный: ошибка обработки DOWN логируется, результат возвращается",
+			responseStatus: http.StatusInternalServerError,
+			incidentErr:    errIncident,
+			wantStatus:     checker.StatusDown,
+			wantHTTPCalls:  1, wantSaveCalls: 1, wantIncidentCalls: 1,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-
-			mockCheckerRepo := &MockCheckerRepository{}
-			if tc.mockCheckerRepositoryBehavior != nil {
-				tc.mockCheckerRepositoryBehavior(mockCheckerRepo)
+			target := monitor.Target{
+				ID: 1, Name: "Test service", URL: "https://example.com/health",
+				Method: http.MethodGet, ExpectedStatus: http.StatusOK, TimeoutSeconds: 5,
+			}
+			responseStatus := tc.responseStatus
+			if responseStatus == 0 {
+				responseStatus = http.StatusOK
 			}
 
-			mockTargetProvider := &MockTargetProvider{}
-			if tc.mockTargetProviderBehavior != nil {
-				tc.mockTargetProviderBehavior(mockTargetProvider)
+			targetProvider := &MockTargetProvider{
+				GetByIDFunc: func(ctx context.Context, id int) (*monitor.Target, error) {
+					if id != target.ID {
+						t.Fatalf("expected target ID %d, got %d", target.ID, id)
+					}
+					return &target, tc.targetErr
+				},
 			}
-
-			mockrateLimiter := &MockrateLimiter{}
-			if tc.mockRateLimiterBehavior != nil {
-				tc.mockRateLimiterBehavior(mockrateLimiter)
+			limiterCalls := 0
+			limiter := &MockrateLimiter{
+				AllowFunc: func(ctx context.Context, key string) (bool, time.Duration, error) {
+					limiterCalls++
+					if key != "statusguard:manual-check:1" {
+						t.Fatalf("unexpected rate limit key: %s", key)
+					}
+					return !tc.limited, tc.retryAfter, tc.limiterErr
+				},
 			}
-
-			mockTransport := &MockRoundTripper{}
-			if tc.mockHTTPBehavior != nil {
-				tc.mockHTTPBehavior(mockTransport)
+			httpCalls := 0
+			client := &http.Client{Transport: &MockRoundTripper{
+				RoundTripFunc: func(req *http.Request) (*http.Response, error) {
+					httpCalls++
+					if req.URL.String() != target.URL || req.Method != target.Method {
+						t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+					}
+					if tc.requestErr != nil {
+						return nil, tc.requestErr
+					}
+					return &http.Response{StatusCode: responseStatus, Body: http.NoBody}, nil
+				},
+			}}
+			var savedResult checker.Result
+			repo := &MockCheckerRepository{
+				SaveFunc: func(ctx context.Context, result checker.Result) (*checker.Result, error) {
+					if result.TargetID != target.ID || result.Status != tc.wantStatus {
+						t.Fatalf("unexpected check result: %+v", result)
+					}
+					if result.CheckedAt.IsZero() {
+						t.Fatal("check timestamp is missing")
+					}
+					if tc.requestErr != nil {
+						if result.HTTPStatus != nil || result.ErrorMessage == nil || !strings.Contains(*result.ErrorMessage, tc.requestErr.Error()) {
+							t.Fatalf("unexpected network error result: %+v", result)
+						}
+					} else {
+						if result.HTTPStatus == nil || *result.HTTPStatus != responseStatus {
+							t.Fatalf("unexpected HTTP status: %v", result.HTTPStatus)
+						}
+						if (result.ErrorMessage != nil) != (tc.wantStatus == checker.StatusDown) {
+							t.Fatalf("unexpected check error message: %v", result.ErrorMessage)
+						}
+					}
+					if tc.saveErr != nil {
+						return nil, tc.saveErr
+					}
+					result.ID = 42
+					savedResult = result
+					return &result, nil
+				},
 			}
-
-			testClient := &http.Client{
-				Transport: mockTransport,
+			incidentService := &MockIncidentService{
+				HandleCheckResultFunc: func(ctx context.Context, gotTarget monitor.Target, result checker.Result) error {
+					if repo.SaveCallCount != 1 || savedResult.ID != 42 {
+						t.Fatal("incident must be processed after the result is saved")
+					}
+					if gotTarget != target || !reflect.DeepEqual(result, savedResult) {
+						t.Fatalf("incident handler received unexpected target or result: %+v, %+v", gotTarget, result)
+					}
+					return tc.incidentErr
+				},
 			}
+			core, recordedLogs := observer.New(zap.ErrorLevel)
+			service := checker.NewCheckerService(incidentService, targetProvider, repo, limiter, client, zap.New(core))
 
-			service := checker.NewCheckerService(
-				mockTargetProvider,
-				mockCheckerRepo,
-				mockrateLimiter,
-				testClient,
-				zap.NewNop(),
-			)
+			result, retryAfter, err := service.CheckManually(context.Background(), target.ID)
 
-			result, _, err := service.CheckManually(context.Background(), tc.inputId)
-
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+			}
+			wantLimiterCalls := 1
+			if tc.targetErr != nil {
+				wantLimiterCalls = 0
+			}
+			if limiterCalls != wantLimiterCalls || httpCalls != tc.wantHTTPCalls || repo.SaveCallCount != tc.wantSaveCalls || incidentService.HandleCheckResultCallCount != tc.wantIncidentCalls {
+				t.Fatalf("unexpected call counts: limiter=%d, HTTP=%d, save=%d, incident=%d", limiterCalls, httpCalls, repo.SaveCallCount, incidentService.HandleCheckResultCallCount)
+			}
+			if tc.limited {
+				if retryAfter == nil || *retryAfter != tc.retryAfter {
+					t.Fatalf("expected retry after %v, got %v", tc.retryAfter, retryAfter)
+				}
+			} else if retryAfter != nil {
+				t.Fatalf("unexpected retry after: %v", retryAfter)
+			}
+			logs := recordedLogs.All()
+			if tc.incidentErr != nil {
+				if len(logs) != 1 || logs[0].Message != "failed to handle check result" {
+					t.Fatalf("expected incident processing error log, got %+v", logs)
+				}
+			} else if len(logs) != 0 {
+				t.Fatalf("unexpected error logs: %+v", logs)
+			}
 			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("expected error: %v, got: %v", tc.wantErr, err)
+				if result != nil {
+					t.Fatalf("expected no result, got %+v", result)
 				}
 				return
 			}
-
-			if err != nil {
-				t.Fatalf("expected no error, got: %v", err)
-			}
-
-			if result == nil {
-				t.Fatal("expected result, got nil")
-			}
-
-			if result.ID != tc.wantResult.ID || result.TargetID != tc.wantResult.TargetID || result.Status != tc.wantResult.Status {
-				t.Fatalf("expected result %+v, got %+v", tc.wantResult, result)
+			if result == nil || !reflect.DeepEqual(*result, savedResult) {
+				t.Fatalf("expected saved result %+v, got %+v", savedResult, result)
 			}
 		})
 	}
@@ -387,6 +404,7 @@ func TestCheckerService_CheckScheduled(t *testing.T) {
 			testLogger := zap.New(core)
 
 			service := checker.NewCheckerService(
+				nil,
 				nil,
 				mockCheckerRepo,
 				nil,
@@ -519,6 +537,7 @@ func TestCheckerService_GetCheckHistory(t *testing.T) {
 			}
 
 			service := checker.NewCheckerService(
+				nil,
 				nil,
 				mockCheckerRepo,
 				nil,
