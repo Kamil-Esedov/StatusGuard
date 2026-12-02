@@ -93,8 +93,8 @@ func main() {
 
 	// services
 	monitorService := monitor.NewMonitorService(monitorRepo, logger)
-	checkerService := checker.NewCheckerService(monitorRepo, checkerRepo, redisLimiter, httpClient, logger)
 	incidentService := incident.NewService(incidentRepo, notifier, logger)
+	checkerService := checker.NewCheckerService(incidentService, monitorRepo, checkerRepo, redisLimiter, httpClient, logger)
 
 	scheduler := scheduler.NewScheduler(
 		monitorRepo,
