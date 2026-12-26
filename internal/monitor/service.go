@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 )
 
+// MonitorRepository определяет контракт хранилища для работы с целями мониторинга.
 type MonitorRepository interface {
 	CreateTarget(ctx context.Context, target Target) (*Target, error)
 	DeleteTarget(ctx context.Context, id int) error
@@ -17,23 +18,40 @@ type MonitorRepository interface {
 	UpdateTarget(ctx context.Context, target Target) (*Target, error)
 }
 
+// MonitorService реализует бизнес-логику управления целями мониторинга и их валидацию.
 type MonitorService struct {
 	repo   MonitorRepository
 	logger *zap.Logger
 }
 
+// NewMonitorService создаёт новый экземпляр MonitorService.
 func NewMonitorService(repo MonitorRepository, logger *zap.Logger) *MonitorService {
 	return &MonitorService{repo: repo, logger: logger}
 }
 
 const (
+	// MinCheckInterval — минимальный интервал между проверками цели (в секундах).
 	MinCheckInterval = 10
+
+	// MaxCheckInterval — максимальный интервал между проверками цели (24 часа в секундах).
 	MaxCheckInterval = 24 * 60 * 60
 
+	// MinCheckTimeout — минимальное время ожидания ответа от цели (в секундах).
 	MinCheckTimeout = 1
+
+	// MaxCheckTimeout — максимальное время ожидания ответа от цели (в секундах).
 	MaxCheckTimeout = 30
 )
 
+// CreateTarget валидирует параметры и создаёт новую активную цель мониторинга.
+//
+// Правила валидации и значения по умолчанию:
+//   - Поддерживаются только схемы HTTP/HTTPS и метод GET (пустой метод заменяется на GET).
+//   - Ожидаемый статус вне диапазона 100–599 сбрасывается на 200.
+//   - Тайм-аут не должен превышать половину интервала проверки.
+//
+// Возвращает ErrEmptyName, ErrInvalidURL, ErrInvalidMethod, ErrInvalidInterval
+// или ErrInvalidTimeout при нарушении правил. Ошибки репозитория пробрасываются без изменений.
 func (s *MonitorService) CreateTarget(
 	ctx context.Context,
 	name string,
@@ -89,6 +107,10 @@ func (s *MonitorService) CreateTarget(
 	return s.repo.CreateTarget(ctx, target)
 }
 
+// DeleteTarget удаляет цель мониторинга по её ID.
+//
+// Возвращает ErrInvalidID при id <= 0 или ErrTargetNotFound, если цель не найдена.
+// Остальные ошибки репозитория пробрасываются без изменений.
 func (s *MonitorService) DeleteTarget(ctx context.Context, id int) error {
 	if id <= 0 {
 		return ErrInvalidID
@@ -97,6 +119,10 @@ func (s *MonitorService) DeleteTarget(ctx context.Context, id int) error {
 	return s.repo.DeleteTarget(ctx, id)
 }
 
+// GetTarget возвращает цель мониторинга по её ID.
+//
+// Возвращает ErrInvalidID при id <= 0 или ErrTargetNotFound, если цель не найдена.
+// Остальные ошибки репозитория пробрасываются без изменений.
 func (s *MonitorService) GetTarget(ctx context.Context, id int) (*Target, error) {
 	if id <= 0 {
 		return nil, ErrInvalidID
@@ -105,10 +131,23 @@ func (s *MonitorService) GetTarget(ctx context.Context, id int) (*Target, error)
 	return s.repo.GetByID(ctx, id)
 }
 
+// GetAllTargets возвращает список всех целей мониторинга независимо от их активности.
+// При отсутствии целей возвращает пустой срез. Ошибки репозитория пробрасываются без изменений.
 func (s *MonitorService) GetAllTargets(ctx context.Context) ([]Target, error) {
 	return s.repo.GetAllTargets(ctx)
 }
 
+// UpdateTarget частично обновляет существующую цель мониторинга по input.ID.
+// Изменяются только поля, не равные nil.
+//
+// Правила валидации изменённых полей:
+//   - Поддерживается только HTTP-метод GET.
+//   - Ожидаемый статус должен быть в диапазоне 100–599.
+//   - Итоговый тайм-аут не должен превышать половину интервала проверки.
+//
+// Возвращает ErrTargetNotFound, если цель не найдена, либо ошибку валидации
+// (ErrEmptyName, ErrInvalidURL, ErrInvalidMethod, ErrInvalidExpectedStatus,
+// ErrInvalidInterval, ErrInvalidTimeout). Ошибки репозитория пробрасываются без изменений.
 func (s *MonitorService) UpdateTarget(ctx context.Context, input UpdateTargetInput) (*Target, error) {
 	target, err := s.repo.GetByID(ctx, input.ID)
 	if err != nil {
