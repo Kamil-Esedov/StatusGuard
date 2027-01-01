@@ -10,23 +10,28 @@ import (
 	"go.uber.org/zap"
 )
 
+// TargetProvider определяет контракт для получения данных о целях мониторинга из хранилища.
 type TargetProvider interface {
 	GetByID(ctx context.Context, id int) (*monitor.Target, error)
 }
 
+// CheckerRepository определяет контракт хранилища результатов проверок.
 type CheckerRepository interface {
 	Save(ctx context.Context, result Result) (*Result, error)
 	GetByTargetID(ctx context.Context, targetID int, limit int) ([]Result, error)
 }
 
+// RateLimiter ограничивает частоту ручных проверок.
 type RateLimiter interface {
 	Allow(ctx context.Context, key string) (bool, time.Duration, error)
 }
 
+// IncidentService передаёт результат проверки для обработки инцидента.
 type IncidentService interface {
 	HandleCheckResult(ctx context.Context, target monitor.Target, result Result) error
 }
 
+// CheckerService выполняет HTTP-проверки целей и управляет их результатами.
 type CheckerService struct {
 	incidentService IncidentService
 	targetsProvider TargetProvider
@@ -36,6 +41,8 @@ type CheckerService struct {
 	logger          *zap.Logger
 }
 
+// NewCheckerService создаёт новый экземпляр CheckerService с переданными зависимостями.
+// Все аргументы обязательны и не должны быть nil.
 func NewCheckerService(incidentService IncidentService, targetsProvider TargetProvider, checkerRepo CheckerRepository, rateLimiter RateLimiter, httpClient *http.Client, logger *zap.Logger) *CheckerService {
 	return &CheckerService{
 		incidentService: incidentService,
@@ -47,6 +54,12 @@ func NewCheckerService(incidentService IncidentService, targetsProvider TargetPr
 	}
 }
 
+// CheckManually проверяет цель по её ID с учётом ограничения частоты запросов.
+// После проверки сохраняет результат и передаёт сохранённую запись обработчику инцидентов.
+//
+// Возвращает ErrTooManyRequests и время до следующей попытки, если проверка ограничена.
+// Ошибки получения цели, ограничителя и сохранения результата возвращаются без изменений.
+// Ошибка обработки инцидента логируется и не влияет на возвращаемый результат.
 func (s *CheckerService) CheckManually(ctx context.Context, id int) (*Result, *time.Duration, error) {
 	target, err := s.targetsProvider.GetByID(ctx, id)
 	if err != nil {
@@ -78,6 +91,8 @@ func (s *CheckerService) CheckManually(ctx context.Context, id int) (*Result, *t
 	return savedResult, nil, nil
 }
 
+// CheckScheduled выполняет фоновую проверку переданной цели и сохраняет результат.
+// Если сохранить результат не удалось, ошибка записывается в лог; результат проверки всё равно возвращается.
 func (s *CheckerService) CheckScheduled(ctx context.Context, target monitor.Target) Result {
 	result := s.executeCheck(ctx, &target)
 
@@ -91,6 +106,7 @@ func (s *CheckerService) CheckScheduled(ctx context.Context, target monitor.Targ
 	return result
 }
 
+// executeCheck отправляет HTTP-запрос с тайм-аутом цели и формирует результат проверки.
 func (s *CheckerService) executeCheck(ctx context.Context, target *monitor.Target) Result {
 	start := time.Now()
 
@@ -153,6 +169,10 @@ func (s *CheckerService) executeCheck(ctx context.Context, target *monitor.Targe
 	}
 }
 
+// GetCheckHistory возвращает последние результаты проверок цели.
+//
+// Возвращает ErrInvalidID при targetID <= 0 и ErrInvalidLimit при limit < 1.
+// Ошибки хранилища пробрасываются без изменений.
 func (s *CheckerService) GetCheckHistory(ctx context.Context, targetID int, limit int) ([]Result, error) {
 	if targetID <= 0 {
 		return nil, ErrInvalidID
