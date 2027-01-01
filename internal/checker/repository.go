@@ -9,11 +9,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// CheckerRepo реализует хранилище результатов проверок на базе PostgreSQL.
 type CheckerRepo struct {
 	db     *sql.DB
 	logger *zap.Logger
 }
 
+// NewCheckerRepository создаёт новый экземпляр CheckerRepo.
 func NewCheckerRepository(db *sql.DB, logger *zap.Logger) *CheckerRepo {
 	return &CheckerRepo{
 		db:     db,
@@ -21,6 +23,9 @@ func NewCheckerRepository(db *sql.DB, logger *zap.Logger) *CheckerRepo {
 	}
 }
 
+// Save сохраняет результат проверки и возвращает его с заполненным ID.
+//
+// Тайм-аут запроса — 5 с. Возвращает ErrTimeout или ErrInternalServer.
 func (r *CheckerRepo) Save(ctx context.Context, result Result) (*Result, error) {
 	query := `
 		INSERT INTO check_result (
@@ -68,6 +73,10 @@ func (r *CheckerRepo) Save(ctx context.Context, result Result) (*Result, error) 
 	return &result, nil
 }
 
+// GetByTargetID возвращает не более limit последних результатов проверки указанной цели.
+// Результаты сортируются по времени проверки от новых к старым.
+//
+// Тайм-аут запроса — 10 с. Возвращает ErrTimeout или ErrInternalServer.
 func (r *CheckerRepo) GetByTargetID(ctx context.Context, targetID int, limit int) ([]Result, error) {
 	query := `
 		SELECT id, target_id, status, response_time_ms, status_code, error_message, checked_at
