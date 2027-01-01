@@ -18,20 +18,20 @@ type Result struct {
 
 var (
 	// StatusUp означает, что цель вернула ожидаемый HTTP-статус.
-	StatusUp   = "UP"
+	StatusUp = "UP"
 	// StatusDown означает, что запрос завершился ошибкой или цель вернула неожиданный статус.
 	StatusDown = "DOWN"
 
 	// ErrInvalidID возвращается при некорректном ID цели.
-	ErrInvalidID       = errors.New("input target id is not vaild")
+	ErrInvalidID = errors.New("input target id is not vaild")
 	// ErrInternalServer возвращается при внутренней ошибке хранилища.
-	ErrInternalServer  = errors.New("internal server error")
+	ErrInternalServer = errors.New("internal server error")
 	// ErrTimeout возвращается при превышении тайм-аута запроса к хранилищу.
-	ErrTimeout         = errors.New("response timeout")
+	ErrTimeout = errors.New("response timeout")
 	// ErrResultsNotFound предназначена для обозначения отсутствия результатов проверки.
 	ErrResultsNotFound = errors.New("results with this target id not found")
 	// ErrInvalidLimit возвращается, если лимит результатов меньше единицы.
-	ErrInvalidLimit    = errors.New("input limit is not valid")
+	ErrInvalidLimit = errors.New("input limit is not valid")
 
 	// ErrTooManyRequests возвращается, если ручная проверка ограничена rate limiter.
 	ErrTooManyRequests = errors.New("too many requests")
