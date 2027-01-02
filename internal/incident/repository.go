@@ -9,11 +9,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// Repo реализует хранилище инцидентов в базе данных.
 type Repo struct {
 	db     *sql.DB
 	logger *zap.Logger
 }
 
+// NewRepository создаёт репозиторий инцидентов.
 func NewRepository(db *sql.DB, logger *zap.Logger) *Repo {
 	return &Repo{
 		db:     db,
@@ -21,6 +23,7 @@ func NewRepository(db *sql.DB, logger *zap.Logger) *Repo {
 	}
 }
 
+// GetOpenByTargetID возвращает открытый инцидент цели или nil, если его нет.
 func (r *Repo) GetOpenByTargetID(ctx context.Context, targetID int) (*Incident, error) {
 	query := `
 		SELECT id, target_id, status, started_at, resolved_at, last_error, checks_failed
@@ -52,6 +55,7 @@ func (r *Repo) GetOpenByTargetID(ctx context.Context, targetID int) (*Incident, 
 	return &incident, nil
 }
 
+// Create сохраняет инцидент и возвращает запись с данными из базы данных.
 func (r *Repo) Create(ctx context.Context, incident Incident) (*Incident, error) {
 	query := `
 		INSERT INTO incidents (
@@ -94,6 +98,7 @@ func (r *Repo) Create(ctx context.Context, incident Incident) (*Incident, error)
 	return &created, nil
 }
 
+// IncrementFailure увеличивает число сбоев открытого инцидента и обновляет последнюю ошибку.
 func (r *Repo) IncrementFailure(
 	ctx context.Context,
 	incidentID int,
@@ -111,6 +116,7 @@ func (r *Repo) IncrementFailure(
 	return err
 }
 
+// Resolve переводит открытый инцидент в resolved и записывает время разрешения.
 func (r *Repo) Resolve(
 	ctx context.Context,
 	incidentID int,
@@ -128,6 +134,9 @@ func (r *Repo) Resolve(
 	return err
 }
 
+// GetOpen возвращает все открытые инциденты.
+// При превышении 10-секундного тайм-аута возвращает ErrTimeout,
+// при ошибке запроса или чтения — ErrInternalServer.
 func (r *Repo) GetOpen(ctx context.Context) ([]Incident, error) {
 	query := `
 		SELECT id, target_id, status, started_at, resolved_at, last_error, checks_failed
@@ -181,6 +190,9 @@ func (r *Repo) GetOpen(ctx context.Context) ([]Incident, error) {
 	return incidents, nil
 }
 
+// GetAllOpenByTargetID возвращает открытые инциденты указанной цели.
+// Запрос ограничен 10 секундами; ошибки запроса и чтения преобразуются
+// в ErrTimeout, ErrNotFound или ErrInternalServer.
 func (r *Repo) GetAllOpenByTargetID(ctx context.Context, targetID int) ([]Incident, error) {
 	query := `
 		SELECT id, target_id, status, started_at, resolved_at, last_error, checks_failed
