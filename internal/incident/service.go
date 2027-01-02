@@ -10,21 +10,30 @@ import (
 	"go.uber.org/zap"
 )
 
+// Repository определяет операции хранилища, необходимые сервису инцидентов.
 type Repository interface {
+	// GetOpenByTargetID возвращает открытый инцидент цели или nil, если его нет.
 	GetOpenByTargetID(ctx context.Context, targetID int) (*Incident, error)
+	// Create сохраняет новый инцидент и возвращает сохранённую запись.
 	Create(ctx context.Context, incident Incident) (*Incident, error)
+	// IncrementFailure увеличивает счётчик сбоев и обновляет последнюю ошибку.
 	IncrementFailure(ctx context.Context, incidentID int, LastError *string) error
+	// Resolve закрывает инцидент и сохраняет время разрешения.
 	Resolve(ctx context.Context, incidentID int, resolvedAt time.Time) error
+	// GetOpen возвращает все открытые инциденты.
 	GetOpen(ctx context.Context) ([]Incident, error)
+	// GetAllOpenByTargetID возвращает открытые инциденты указанной цели.
 	GetAllOpenByTargetID(ctx context.Context, targetID int) ([]Incident, error)
 }
 
+// Service обрабатывает результаты проверок и управляет жизненным циклом инцидентов.
 type Service struct {
 	repo     Repository
 	notifier notification.Notifier
 	logger   *zap.Logger
 }
 
+// NewService создаёт сервис инцидентов с хранилищем, отправителем уведомлений и логгером.
 func NewService(repo Repository, notifier notification.Notifier, logger *zap.Logger) *Service {
 	return &Service{
 		repo:     repo,
@@ -33,6 +42,10 @@ func NewService(repo Repository, notifier notification.Notifier, logger *zap.Log
 	}
 }
 
+// HandleCheckResult обновляет состояние инцидента по результату проверки цели.
+// Сбой открывает инцидент или увеличивает счётчик сбоев существующего,
+// успешная проверка разрешает открытый инцидент. Ошибки уведомлений
+// записываются в лог и не возвращаются вызывающему коду.
 func (s *Service) HandleCheckResult(ctx context.Context, target monitor.Target, result checker.Result) error {
 	switch result.Status {
 	case checker.StatusDown:
@@ -50,10 +63,13 @@ func (s *Service) HandleCheckResult(ctx context.Context, target monitor.Target, 
 	}
 }
 
+// GetOpen возвращает все открытые инциденты.
 func (s *Service) GetOpen(ctx context.Context) ([]Incident, error) {
 	return s.repo.GetOpen(ctx)
 }
 
+// GetAllOpenByTargetID возвращает открытые инциденты цели.
+// При targetID <= 0 возвращает ErrInvalidTargetID.
 func (s *Service) GetAllOpenByTargetID(ctx context.Context, targetID int) ([]Incident, error) {
 	if targetID <= 0 {
 		return nil, ErrInvalidTargetID
@@ -62,6 +78,8 @@ func (s *Service) GetAllOpenByTargetID(ctx context.Context, targetID int) ([]Inc
 	return s.repo.GetAllOpenByTargetID(ctx, targetID)
 }
 
+// handleDown увеличивает счётчик сбоев открытого инцидента или создаёт новый
+// и отправляет уведомление о его открытии.
 func (s *Service) handleDown(ctx context.Context, target monitor.Target, result checker.Result) error {
 	openIncident, err := s.repo.GetOpenByTargetID(ctx, target.ID)
 	if err != nil {
@@ -117,6 +135,8 @@ func (s *Service) handleDown(ctx context.Context, target monitor.Target, result 
 	return nil
 }
 
+// handleUp разрешает открытый инцидент цели и отправляет уведомление
+// о восстановлении. Если открытого инцидента нет, ничего не делает.
 func (s *Service) handleUp(
 	ctx context.Context,
 	target monitor.Target,

@@ -5,13 +5,17 @@ import (
 	"time"
 )
 
+// Status описывает состояние инцидента.
 type Status string
 
 const (
-	StatusOpen     Status = "open"
+	// StatusOpen означает, что инцидент ещё не разрешён.
+	StatusOpen Status = "open"
+	// StatusResolved означает, что цель восстановилась и инцидент закрыт.
 	StatusResolved Status = "resolved"
 )
 
+// Incident содержит сведения о сбое цели мониторинга и его разрешении.
 type Incident struct {
 	ID           int        `json:"id"`
 	TargetID     int        `json:"target_id"`
@@ -23,8 +27,12 @@ type Incident struct {
 }
 
 var (
-	ErrTimeout         = errors.New("response timeout")
-	ErrNotFound        = errors.New("incidents not found")
-	ErrInternalServer  = errors.New("internal server error")
+	// ErrTimeout возвращается, если запрос к хранилищу превысил допустимое время.
+	ErrTimeout = errors.New("response timeout")
+	// ErrNotFound возвращается, если хранилище не нашло инциденты.
+	ErrNotFound = errors.New("incidents not found")
+	// ErrInternalServer возвращается при внутренней ошибке чтения инцидентов.
+	ErrInternalServer = errors.New("internal server error")
+	// ErrInvalidTargetID возвращается, если идентификатор цели меньше или равен нулю.
 	ErrInvalidTargetID = errors.New("invalid target id")
 )
