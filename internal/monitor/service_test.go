@@ -407,3 +407,53 @@ func TestMonitorService_GetAllTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetURLValidation(t *testing.T) {
+	for _, tc := range []struct {
+		url     string
+		wantErr error
+	}{
+		{"https://example.com/health?full=true", nil},
+		{"http://localhost:8080", nil},
+		{"http://[::1]:8080", nil},
+		{"/health", monitor.ErrInvalidURL},
+		{"ftp://example.com", monitor.ErrInvalidURL},
+		{"https://:443", monitor.ErrInvalidURL},
+		{"https://", monitor.ErrInvalidURL},
+		{"http://bad host", monitor.ErrInvalidURL},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			writes := 0
+			save := func(_ context.Context, target monitor.Target) (*monitor.Target, error) {
+				writes++
+				if target.URL != tc.url {
+					t.Errorf("saved URL = %q, want %q", target.URL, tc.url)
+				}
+				return &target, nil
+			}
+			service := monitor.NewMonitorService(&MockMonitorRepository{
+				CreateTargetFunc: save,
+				UpdateTargetFunc: save,
+				GetByIDFunc: func(context.Context, int) (*monitor.Target, error) {
+					return &monitor.Target{ID: 1, URL: "https://old.example", IntervalSeconds: 60, TimeoutSeconds: 5}, nil
+				},
+			}, zap.NewNop())
+
+			_, err := service.CreateTarget(t.Context(), "test", tc.url, "GET", 200, 60, 5)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("CreateTarget error = %v, want %v", err, tc.wantErr)
+			}
+			_, err = service.UpdateTarget(t.Context(), monitor.UpdateTargetInput{ID: 1, URL: &tc.url})
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("UpdateTarget error = %v, want %v", err, tc.wantErr)
+			}
+			wantWrites := 2
+			if tc.wantErr != nil {
+				wantWrites = 0
+			}
+			if writes != wantWrites {
+				t.Errorf("writes = %d, want %d", writes, wantWrites)
+			}
+		})
+	}
+}

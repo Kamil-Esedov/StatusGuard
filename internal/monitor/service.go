@@ -43,6 +43,13 @@ const (
 	MaxCheckTimeout = 30
 )
 
+// validTargetURL проверяет формат адреса при создании и обновлении цели.
+// Hostname исключает порт, поэтому адрес без хоста (https://:443) не пройдёт проверку.
+func validTargetURL(raw string) bool {
+	u, err := url.ParseRequestURI(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+}
+
 // CreateTarget валидирует параметры и создаёт новую активную цель мониторинга.
 //
 // Правила валидации и значения по умолчанию:
@@ -65,12 +72,7 @@ func (s *MonitorService) CreateTarget(
 		return nil, ErrEmptyName
 	}
 
-	parsed, err := url.ParseRequestURI(urlTarget)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, ErrInvalidURL
-	}
-
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+	if !validTargetURL(urlTarget) {
 		return nil, ErrInvalidURL
 	}
 
@@ -141,6 +143,7 @@ func (s *MonitorService) GetAllTargets(ctx context.Context) ([]Target, error) {
 // Изменяются только поля, не равные nil.
 //
 // Правила валидации изменённых полей:
+//   - URL должен содержать схему HTTP или HTTPS и непустой хост.
 //   - Поддерживается только HTTP-метод GET.
 //   - Ожидаемый статус должен быть в диапазоне 100–599.
 //   - Итоговый тайм-аут не должен превышать половину интервала проверки.
@@ -163,7 +166,7 @@ func (s *MonitorService) UpdateTarget(ctx context.Context, input UpdateTargetInp
 	}
 
 	if input.URL != nil {
-		if _, err := url.ParseRequestURI(*input.URL); err != nil {
+		if !validTargetURL(*input.URL) {
 			return nil, ErrInvalidURL
 		}
 		target.URL = *input.URL

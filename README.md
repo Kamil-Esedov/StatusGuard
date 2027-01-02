@@ -188,7 +188,7 @@ curl -X POST http://localhost:8080/targets \
 | Поле | Описание |
 |---|---|
 | `name` | Название сервиса |
-| `url` | URL сервиса |
+| `url` | Абсолютный HTTP(S)-адрес с непустым хостом, например `https://example.com/health`. При создании и обновлении цели адреса вроде `/health`, `ftp://example.com` и `https://:443` отклоняются с кодом `400`. |
 | `method` | HTTP-метод. Сейчас поддерживается `GET` |
 | `expected_status` | Ожидаемый HTTP-статус |
 | `interval_seconds` | Интервал проверки конкретного target. Минимум `10` |
